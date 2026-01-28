@@ -1,0 +1,24 @@
+# Binary output directory
+build/
+
+# Executables
+*.exe
+*.out
+*.bin
+ecc_audit
+
+# Object files
+*.o
+*.obj
+
+# Archives
+*.tar.gz
+*.zip
+
+# OS-specific
+.DS_Store
+Thumbs.db
+
+# VS Code / IDE settings
+.vscode/
+.idea/
