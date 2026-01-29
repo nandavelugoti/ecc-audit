@@ -6,10 +6,26 @@
 /* --- Platform Detection --- */
 #if defined(_WIN32) || defined(_WIN64)
     #define IS_WIN 1
+    #define IS_LINUX 0
+    #define IS_MACOS 0
     #define POPEN _popen
     #define PCLOSE _pclose
+#elif defined(__linux__)
+    #define IS_WIN 0
+    #define IS_LINUX 1
+    #define IS_MACOS 0
+    #define POPEN popen
+    #define PCLOSE pclose
+#elif defined(__APPLE__) && defined(__MACH__)
+    #define IS_WIN 0
+    #define IS_LINUX 0
+    #define IS_MACOS 1
+    #define POPEN popen
+    #define PCLOSE pclose
 #else
     #define IS_WIN 0
+    #define IS_LINUX 0
+    #define IS_MACOS 0
     #define POPEN popen
     #define PCLOSE pclose
 #endif
@@ -66,8 +82,8 @@ void print_sep(char border_char, char joint_char) {
 }
 
 /* --- Helper: Hardware Data Fetch --- */
-void fetch(char* buf, int size, const char* win_cmd) {
-    FILE* pipe = POPEN(win_cmd, "r");
+void fetch(char* buf, int size, const char* cmd) {
+    FILE* pipe = POPEN(cmd, "r");
     if (pipe) {
         if (fgets(buf, size, pipe) == NULL) {
             strncpy(buf, "0", size);
@@ -81,10 +97,147 @@ void fetch(char* buf, int size, const char* win_cmd) {
     }
 }
 
-int fetch_int(const char* win_cmd) {
+int fetch_int(const char* cmd) {
     char buf[64] = {0};
-    fetch(buf, 64, win_cmd);
+    fetch(buf, 64, cmd);
     return atoi(buf);
+}
+
+/* --- Platform-specific command builders --- */
+void get_memory_manufacturer(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).Manufacturer\"");
+    } else if (IS_LINUX) {
+        // For Linux, use system vendor as fallback since detailed memory vendor requires root access
+        fetch(buf, size, "cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo 'Linux System'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "system_profiler SPMemoryDataType | grep 'Manufacturer:' | head -1 | cut -d: -f2 | xargs 2>/dev/null || echo 'Apple'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+void get_memory_partnumber(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).PartNumber\"");
+    } else if (IS_LINUX) {
+        // For Linux, show memory size info since detailed part numbers need root
+        fetch(buf, size, "lshw -c memory 2>/dev/null | grep 'size:' | cut -d: -f2 | xargs || "
+                         "grep MemTotal /proc/meminfo | awk '{print $2\" \"$3}' | xargs || "
+                         "echo 'Unknown'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "system_profiler SPMemoryDataType | grep 'Part Number:' | head -1 | cut -d: -f2 | xargs 2>/dev/null || echo 'Unknown'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+void get_board_manufacturer(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_BaseBoard).Manufacturer\"");
+    } else if (IS_LINUX) {
+        // Use /sys/class/dmi/id which doesn't require privileges
+        fetch(buf, size, "cat /sys/class/dmi/id/board_vendor 2>/dev/null || lshw -c motherboard 2>/dev/null | grep -m1 'vendor:' | cut -d: -f2 | xargs || echo 'Unknown'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "system_profiler SPHardwareDataType | grep 'Model Name:' | cut -d: -f2 | xargs 2>/dev/null || echo 'Apple'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+void get_board_product(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_BaseBoard).Product\"");
+    } else if (IS_LINUX) {
+        // Use /sys/class/dmi/id which doesn't require privileges
+        fetch(buf, size, "cat /sys/class/dmi/id/board_name 2>/dev/null || lshw -c motherboard 2>/dev/null | grep -m1 'product:' | cut -d: -f2 | xargs || echo 'Unknown'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "system_profiler SPHardwareDataType | grep 'Model Identifier:' | cut -d: -f2 | xargs 2>/dev/null || echo 'Unknown'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+void get_cpu_manufacturer(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).Manufacturer\"");
+    } else if (IS_LINUX) {
+        fetch(buf, size, "grep -m1 'vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs 2>/dev/null || echo 'Unknown'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "sysctl -n machdep.cpu.vendor 2>/dev/null || echo 'Unknown'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+void get_cpu_name(char* buf, int size) {
+    if (IS_WIN) {
+        fetch(buf, size, "powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).Name\"");
+    } else if (IS_LINUX) {
+        fetch(buf, size, "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs 2>/dev/null || echo 'Unknown'");
+    } else if (IS_MACOS) {
+        fetch(buf, size, "sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'Unknown'");
+    } else {
+        strncpy(buf, "Unknown Platform", size);
+    }
+}
+
+int get_memory_total_width() {
+    if (IS_WIN) {
+        return fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).TotalWidth\"");
+    } else if (IS_LINUX) {
+        // For Linux, check for ECC indicators in kernel messages and memory info
+        char buf[256];
+        fetch(buf, sizeof(buf), "dmesg 2>/dev/null | grep -qi 'ecc.*enabled\\|edac.*loaded\\|memory.*ecc' && echo '72' || "
+                                "lshw -c memory 2>/dev/null | grep -qi ecc && echo '72' || "
+                                "echo '64'"); // Assume standard 64-bit if no ECC found
+        return atoi(buf);
+    } else if (IS_MACOS) {
+        // macOS doesn't expose ECC info easily, return 64 as standard
+        return 64;
+    }
+    return 64;
+}
+
+int get_memory_data_width() {
+    if (IS_WIN) {
+        return fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).DataWidth\"");
+    } else if (IS_LINUX) {
+        // Standard data width is 64 bits for modern systems
+        return 64;
+    } else if (IS_MACOS) {
+        return 64;
+    }
+    return 64;
+}
+
+int get_memory_error_correction() {
+    if (IS_WIN) {
+        return fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemoryArray).MemoryErrorCorrection\"");
+    } else if (IS_LINUX) {
+        // Check multiple sources for ECC indicators on Linux
+        char buf[256];
+        fetch(buf, sizeof(buf), "dmesg 2>/dev/null | grep -qi 'ecc.*enabled\\|edac.*loaded' && echo '6' || "
+                                "lshw -c memory 2>/dev/null | grep -qi ecc && echo '6' || "
+                                "ls /sys/devices/system/edac/mc/ 2>/dev/null | grep -q mc && echo '6' || "
+                                "echo '3'"); // 6=ECC, 3=None
+        return atoi(buf);
+    } else if (IS_MACOS) {
+        // macOS doesn't expose ECC info easily, return 3 (None) as fallback
+        return 3;
+    }
+    return 3;
+}
+
+int get_cpu_cores() {
+    if (IS_WIN) {
+        return fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).NumberOfCores\"");
+    } else if (IS_LINUX) {
+        return fetch_int("nproc --all 2>/dev/null || grep -c '^processor' /proc/cpuinfo || echo '0'");
+    } else if (IS_MACOS) {
+        return fetch_int("sysctl -n hw.physicalcpu 2>/dev/null || echo '0'");
+    }
+    return 0;
 }
 
 int main() {
@@ -92,18 +245,18 @@ int main() {
     char cL[WL+1], cM[WM+1], cP[WP+1], cS[WS+1], cD[WD+1];
 
     /* 1. Dynamic Hardware Collection */
-    fetch(m1, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).Manufacturer\"");
-    fetch(p1, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).PartNumber\"");
-    fetch(m2, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_BaseBoard).Manufacturer\"");
-    fetch(p2, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_BaseBoard).Product\"");
-    fetch(m3, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).Manufacturer\"");
-    fetch(p3, 128, "powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).Name\"");
+    get_memory_manufacturer(m1, 128);
+    get_memory_partnumber(p1, 128);
+    get_board_manufacturer(m2, 128);
+    get_board_product(p2, 128);
+    get_cpu_manufacturer(m3, 128);
+    get_cpu_name(p3, 128);
 
     /* 2. Debug & Logic Extraction */
-    int tw = fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).TotalWidth\"");
-    int dw = fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).DataWidth\"");
-    int ecc_m = fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_PhysicalMemoryArray).MemoryErrorCorrection\"");
-    int cpu_cores = fetch_int("powershell.exe -NoProfile \"(Get-CimInstance Win32_Processor).NumberOfCores\"");
+    int tw = get_memory_total_width();
+    int dw = get_memory_data_width();
+    int ecc_m = get_memory_error_correction();
+    int cpu_cores = get_cpu_cores();
 
     int is_ecc_ram = (tw > dw && tw != 0);
     int is_ecc_mb  = (ecc_m == 5 || ecc_m == 6);
